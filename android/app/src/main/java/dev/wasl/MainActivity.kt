@@ -2,7 +2,10 @@ package dev.wasl
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
@@ -39,6 +42,10 @@ class MainActivity : Activity() {
                     .putString("relayToken", token.text.toString().trim())
                     .apply()
                 startForegroundService(Intent(context, SyncService::class.java))
+                // Doze otherwise drops the connection while the phone sleeps.
+                if (!getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) {
+                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                }
             }
         }
         val help = TextView(this).apply {

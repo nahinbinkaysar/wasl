@@ -29,6 +29,10 @@ struct PhoneNotif: Identifiable {
     private var listener: NWListener?
     private var relay: NWConnection?
     private var lastChange = NSPasteboard.general.changeCount
+    /// Cleared here but not yet confirmed gone by the phone (it may have been offline). Saved across restarts.
+    private var pendingDismiss = Set(UserDefaults.standard.stringArray(forKey: "pendingDismiss") ?? []) {
+        didSet { UserDefaults.standard.set(Array(pendingDismiss), forKey: "pendingDismiss") }
+    }
 
     init() {
         notifications.onDismiss = { [weak self] id in self?.clear(id) }
@@ -47,8 +51,16 @@ struct PhoneNotif: Identifiable {
 
     // MARK: LAN
 
-    private func startListener() {
-        guard let l = try? NWListener(using: Self.wsParams(tls: false)) else { return }
+    private func startListener(fixedPort: Bool = true) {
+        // A fixed port means the phone's remembered address still works after Wasl restarts.
+        let params = Self.wsParams(tls: false)
+        params.allowLocalEndpointReuse = true
+        guard let l = fixedPort ? try? NWListener(using: params, on: 47390) : try? NWListener(using: params) else { return }
+        l.stateUpdateHandler = { [weak self, weak l] state in
+            guard case .failed = state, fixedPort else { return }
+            l?.cancel()
+            self?.startListener(fixedPort: false) // port taken: any port still works via Bonjour
+        }
         l.service = NWListener.Service(name: Host.current().localizedName, type: "_wasl._tcp")
         l.newConnectionHandler = { [weak self] c in
             guard let self else { return }
@@ -121,16 +133,27 @@ struct PhoneNotif: Identifiable {
             pb.setString(text, forType: .string)
             lastChange = pb.changeCount
         case "notif":
-            guard let n = PhoneNotif(msg) else { break }
-            phoneNotifs.removeAll { $0.id == n.id }
+            guard let n = PhoneNotif(msg), !pendingDismiss.contains(n.id) else { break }
+            if let i = phoneNotifs.firstIndex(where: { $0.id == n.id }) {
+                // Apps re-post untouched notifications (Telegram does when a chat is read elsewhere).
+                // Like Android, only alert when the content actually changed.
+                if phoneNotifs[i].title == n.title && phoneNotifs[i].text == n.text { break }
+                phoneNotifs.remove(at: i)
+            }
             phoneNotifs.insert(n, at: 0)
             notifications.show(msg)
         case "notifs":
-            let items = msg["items"] as? [[String: Any]] ?? []
+            // The phone sends its full list right after (re)connecting: re-send clears it may have missed,
+            // forget the ones it no longer has, and keep cleared ones hidden until it confirms.
+            let all = msg["items"] as? [[String: Any]] ?? []
+            pendingDismiss.formIntersection(all.compactMap { $0["id"] as? String })
+            for id in pendingDismiss { broadcast(["t": "dismiss", "id": id]) }
+            let items = all.filter { !pendingDismiss.contains($0["id"] as? String ?? "") }
             phoneNotifs = items.compactMap(PhoneNotif.init).sorted { $0.time > $1.time }
             notifications.replaceAll(items)
         case "notif_removed":
             guard let id = msg["id"] as? String else { break }
+            pendingDismiss.remove(id)
             phoneNotifs.removeAll { $0.id == id }
             notifications.remove(id)
         default: break
@@ -165,11 +188,27 @@ struct PhoneNotif: Identifiable {
     func clear(_ id: String) {
         phoneNotifs.removeAll { $0.id == id }
         notifications.remove(id)
+        pendingDismiss.insert(id) // until the phone confirms with notif_removed
         broadcast(["t": "dismiss", "id": id])
     }
 
     func clearAll() {
         for n in phoneNotifs { clear(n.id) }
+    }
+
+    func clearApp(_ app: String) {
+        for n in phoneNotifs where n.app == app { clear(n.id) }
+    }
+
+    /// One group per app; phoneNotifs is newest first, so the app that notified last comes first.
+    var byApp: [(app: String, items: [PhoneNotif])] {
+        var order: [String] = []
+        var groups: [String: [PhoneNotif]] = [:]
+        for n in phoneNotifs {
+            if groups[n.app] == nil { order.append(n.app) }
+            groups[n.app, default: []].append(n)
+        }
+        return order.map { ($0, groups[$0]!) }
     }
 
     func copyPairingCode() {
@@ -180,7 +219,13 @@ struct PhoneNotif: Identifiable {
     }
 
     private static func wsParams(tls: Bool) -> NWParameters {
-        let params: NWParameters = tls ? .tls : .tcp
+        let tcp = NWProtocolTCP.Options()
+        // A phone that vanishes (Wi-Fi off, out of range) can't say goodbye; notice within ~15s.
+        tcp.enableKeepalive = true
+        tcp.keepaliveIdle = 5
+        tcp.keepaliveInterval = 3
+        tcp.keepaliveCount = 3
+        let params = tls ? NWParameters(tls: .init(), tcp: tcp) : NWParameters(tls: nil, tcp: tcp)
         let ws = NWProtocolWebSocket.Options()
         ws.autoReplyPing = true
         ws.maximumMessageSize = 1 << 20

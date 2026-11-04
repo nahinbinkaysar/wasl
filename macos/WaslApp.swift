@@ -6,6 +6,7 @@ private let panel = PanelState()
 
 @Observable final class PanelState {
     var expanded: String?
+    var listHeight: CGFloat = 0
 }
 
 @main
@@ -39,18 +40,25 @@ private struct Panel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding(12)
+            .fixedSize(horizontal: false, vertical: true)
             Divider()
 
             if sync.phoneNotifs.isEmpty {
-                ContentUnavailableView("No notifications", systemImage: "bell.slash")
-                    .frame(height: 160)
-            } else {
-                // Grows with the list, scrolls past 440pt.
-                ViewThatFits(in: .vertical) {
-                    rows
-                    ScrollView { rows }
+                if sync.peers > 0 || sync.relayUp {
+                    ContentUnavailableView("No notifications", systemImage: "bell.slash")
+                        .frame(height: 160)
+                } else {
+                    ContentUnavailableView("Phone not connected", systemImage: "iphone.slash",
+                                           description: Text("Open Wasl on your phone, or check that both are on the same Wi-Fi."))
+                        .frame(height: 160)
                 }
-                .frame(maxHeight: 440)
+            } else {
+                // Grows with the list; past 440pt it scrolls. The list is measured inside the ScrollView,
+                // where its height doesn't depend on the panel's, so sizing can't loop and flicker.
+                ScrollView {
+                    rows.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { state.listHeight = $0 }
+                }
+                .frame(height: min(max(state.listHeight, 1), 440))
             }
 
             Divider()
@@ -73,17 +81,36 @@ private struct Panel: View {
                 .fixedSize()
             }
             .padding(10)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 360)
+        .fixedSize(horizontal: false, vertical: true) // the panel is exactly as tall as its parts
     }
 
     private var rows: some View {
-        LazyVStack(spacing: 0) {
-            ForEach(sync.phoneNotifs) { n in
-                Row(n: n, expanded: state.expanded == n.id,
-                    toggle: { state.expanded = state.expanded == n.id ? nil : n.id },
-                    clear: { sync.clear(n.id) })
-                Divider()
+        LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+            ForEach(sync.byApp, id: \.app) { group in
+                Section {
+                    ForEach(group.items) { n in
+                        Row(n: n, expanded: state.expanded == n.id,
+                            toggle: { state.expanded = state.expanded == n.id ? nil : n.id },
+                            clear: { sync.clear(n.id) })
+                        Divider()
+                    }
+                } header: {
+                    HStack {
+                        Text(group.app).font(.subheadline.weight(.semibold))
+                        Text("\(group.items.count)").font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Clear") { sync.clearApp(group.app) }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .help("Clear all \(group.app) notifications on phone and Mac")
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+                }
             }
         }
     }
@@ -98,15 +125,12 @@ private struct Row: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(n.app)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(n.title).font(.body.weight(.semibold)).lineLimit(expanded ? nil : 1)
                     Spacer()
                     Text(n.time, format: .relative(presentation: .named))
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                if !n.title.isEmpty {
-                    Text(n.title).font(.body.weight(.semibold)).lineLimit(expanded ? nil : 1)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 if !n.text.isEmpty {
                     Text(n.text).font(.callout).lineLimit(expanded ? nil : 2)

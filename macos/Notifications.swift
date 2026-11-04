@@ -22,7 +22,11 @@ final class PhoneNotifications: NSObject, UNUserNotificationCenterDelegate {
         c.body = n["text"] as? String ?? ""
         c.categoryIdentifier = "phone"
         c.interruptionLevel = quiet ? .passive : .active
-        if !quiet { c.sound = .default }
+        if !quiet {
+            c.sound = .default
+            // Re-adding a delivered id only updates it in place, silently; remove it first so it alerts again.
+            center.removeDeliveredNotifications(withIdentifiers: [id])
+        }
         center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
     }
 
