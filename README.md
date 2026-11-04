@@ -27,7 +27,7 @@ macos/bundle.sh && open macos/build/Wasl.app
 
 ### Android
 
-Build with Android Studio, or run `./gradlew installDebug` in `android/`. Then pair:
+Build with Android Studio, or run `./gradlew installDebug` in `android/`. From a terminal, point `JAVA_HOME` at a JDK 17 or newer; Android Studio's bundled one works (`Android Studio.app/Contents/jbr/Contents/Home`). Then pair:
 
 ```sh
 adb shell am start -n dev.wasl/.MainActivity --es key "<paste from Mac menu → Copy pairing key>"
