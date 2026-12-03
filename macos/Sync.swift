@@ -134,14 +134,20 @@ struct PhoneNotif: Identifiable {
             lastChange = pb.changeCount
         case "notif":
             guard let n = PhoneNotif(msg), !pendingDismiss.contains(n.id) else { break }
+            // The phone decides, using Android's own rules (channel importance, alert-once, Do Not Disturb).
+            // Silent posts and updates change the text quietly and keep their place; alerts move to the top.
+            let alert = msg["alert"] as? Bool ?? true
             if let i = phoneNotifs.firstIndex(where: { $0.id == n.id }) {
-                // Apps re-post untouched notifications (Telegram does when a chat is read elsewhere).
-                // Like Android, only alert when the content actually changed.
-                if phoneNotifs[i].title == n.title && phoneNotifs[i].text == n.text { break }
-                phoneNotifs.remove(at: i)
+                if alert {
+                    phoneNotifs.remove(at: i)
+                    phoneNotifs.insert(n, at: 0)
+                } else {
+                    phoneNotifs[i] = n
+                }
+            } else {
+                phoneNotifs.insert(n, at: 0)
             }
-            phoneNotifs.insert(n, at: 0)
-            notifications.show(msg)
+            notifications.show(msg, quiet: !alert)
         case "notifs":
             // The phone sends its full list right after (re)connecting: re-send clears it may have missed,
             // forget the ones it no longer has, and keep cleared ones hidden until it confirms.
